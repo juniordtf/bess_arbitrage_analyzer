@@ -164,7 +164,7 @@ def _carregar_dados_completos(params: dict):
 
 def carregar_dados(params: dict):
     """Carrega dados com spinner visível e tratamento de erro amigável"""
-    with st.spinner("🔍 Coletando e processando dados do ONS/ANEEL..."):
+    with st.spinner("🔍 Coletando e processando dados do ONS, CCEE e ANEEL..."):
         try:
             (
                 registros_geracao,
@@ -181,7 +181,7 @@ def carregar_dados(params: dict):
         st.error(
             "❌ Nenhum dado de PLD foi encontrado para o período selecionado. "
             "Tente expandir a janela de análise ou verificar a conectividade "
-            "com o portal de dados abertos do ONS."
+            "com os portais de dados abertos da CCEE e do ONS."
         )
         st.stop()
 
@@ -472,6 +472,10 @@ def render_tab_curtailment(registros_geracao, registros_coff_eolica,
 def render_tab_spread(registros_pld, params: dict):
     """Aba de análise detalhada de spread de preços"""
     st.header("💹 Análise de Spread de Preços (PLD)")
+    st.caption(
+        "Fonte do PLD: [dados abertos da CCEE](https://dadosabertos.ccee.org.br/) "
+        "(fonte primária; ONS como fallback)."
+    )
 
     if not registros_pld:
         st.info("ℹ️ Nenhum dado de PLD disponível para o período selecionado.")
@@ -818,7 +822,7 @@ def main():
         "Dashboard interativo para mapeamento de restrições de geração "
         "(curtailment) e identificação de oportunidades de arbitragem "
         "via sistemas de armazenamento de energia (BESS), com base em "
-        "dados abertos do **ONS** e **ANEEL**."
+        "dados abertos do **ONS**, **CCEE** (PLD) e **ANEEL**."
     )
 
     # --- Sidebar com parâmetros ---
@@ -879,9 +883,11 @@ def main():
 
     # --- Footer ---
     st.divider()
-    st.caption(
-        "Dados obtidos via portais de dados abertos do ONS (Operador Nacional "
-        "do Sistema Elétrico) e ANEEL (Agência Nacional de Energia Elétrica). "
+    st.markdown(
+        "Fontes: [ONS](https://dados.ons.org.br/) (geração e restrições COFF), "
+        "[CCEE](https://dadosabertos.ccee.org.br/) (PLD horário; fonte primária, "
+        "com fallback do ONS) e [ANEEL](https://dadosabertos.aneel.gov.br/) "
+        "(capacidade/saturação). "
         "Análise e dimensionamento gerados automaticamente - recomenda-se "
         "validação técnico-econômica detalhada antes de decisões de investimento."
     )

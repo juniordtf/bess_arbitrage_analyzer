@@ -1,0 +1,139 @@
+# BESS Arbitrage Analyzer
+
+Ferramenta em Python para analisar restrições de geração (curtailment), preços
+horários de energia e possíveis oportunidades de arbitragem com sistemas de
+armazenamento de energia em baterias (BESS) no Brasil. O projeto oferece um
+pipeline de linha de comando e um dashboard interativo.
+
+> Os resultados são estimativas indicativas para apoiar análises iniciais. Não
+> constituem recomendação de investimento nem substituem validação
+> técnico-econômica detalhada.
+
+## Fontes de dados
+
+- [ONS — Dados Abertos](https://dados.ons.org.br/): geração por fonte e
+  registros de restrição COFF.
+- [CCEE — Dados Abertos](https://dadosabertos.ccee.org.br/): PLD horário,
+  utilizado como fonte primária. O ONS pode ser utilizado como fallback.
+- [ANEEL — Dados Abertos](https://dadosabertos.aneel.gov.br/): dados de
+  empreendimentos usados no perfil de capacidade e saturação de mercado.
+
+Os dados disponíveis e sua granularidade dependem dos datasets publicados por
+cada órgão e do período solicitado. Quando não há dados COFF, a análise indica
+as limitações e pode recorrer a dados alternativos; essas estimativas não
+equivalem aos registros oficiais de restrição.
+
+## Requisitos
+
+- Python 3.9 ou superior.
+- Acesso à internet para consultar os portais de dados.
+
+## Instalação
+
+No PowerShell, na pasta do projeto:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+Se a ativação do ambiente virtual estiver bloqueada pela política de execução
+do PowerShell, consulte a documentação do Windows ou execute os comandos do
+ambiente virtual diretamente, por exemplo:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+## Uso
+
+### Dashboard
+
+```powershell
+python -m streamlit run visualization/dashboard.py
+```
+
+Executar o Streamlit como módulo do Python evita depender de o executável
+`streamlit` estar no `PATH` do PowerShell. Se você instalou as dependências em
+um ambiente virtual, ative-o antes de iniciar o dashboard. Ou invoque o
+Python desse ambiente diretamente:
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run visualization/dashboard.py
+```
+
+O dashboard permite explorar a visão geral, curtailment, spreads de PLD,
+simulações de operação e oportunidades. Também oferece exportação dos
+resultados disponíveis em CSV e JSON.
+
+### Pipeline de linha de comando
+
+Analisar os últimos 90 dias (padrão):
+
+```powershell
+python main.py
+```
+
+Exemplos com opções:
+
+```powershell
+# Analisar 180 dias apenas no submercado SE
+python main.py --dias 180 --submercado SE
+
+# Informar o período explicitamente e filtrar oportunidades por score
+python main.py --data-inicio 2025-01-01 --data-fim 2025-03-31 --min-score 40
+
+# Atualizar os dados ignorando o cache
+python main.py --force-refresh
+
+# Executar análise de sensibilidade
+python main.py --sensitivity
+```
+
+Opções comuns:
+
+| Opção | Descrição |
+|---|---|
+| `--dias` | Número de dias retroativos para análise. |
+| `--data-inicio`, `--data-fim` | Datas no formato `YYYY-MM-DD`. |
+| `--submercado` | Filtra por `N`, `NE`, `S` ou `SE`. |
+| `--fontes` | Fontes de geração: `EOLICA`, `SOLAR`, `HIDRAULICA` e/ou `TERMICA`. |
+| `--fonte-pld` | Fonte de PLD: `ccee` (padrão, com fallback automático no pipeline) ou `ons` (exclusiva). |
+| `--output` | Diretório para relatórios; padrão `./output`. |
+| `--cache-dir` | Diretório do cache; padrão `./cache`. |
+| `--force-refresh` | Força nova coleta, ignorando dados em cache. |
+| `--skip-aneel` | Omite a coleta de dados da ANEEL. |
+| `--min-score` | Score mínimo de atratividade para inclusão no relatório. |
+| `--sensitivity` | Executa análise de sensibilidade para a melhor oportunidade. |
+| `--verbose`, `-v` | Ativa logs detalhados. |
+
+Para consultar todas as opções disponíveis:
+
+```powershell
+python main.py --help
+```
+
+O pipeline grava relatórios JSON e CSV no diretório de saída. Os nomes incluem
+data e horário da execução. Os dados baixados são armazenados no cache local.
+
+## Testes
+
+Execute o smoke test de imports e inicialização:
+
+```powershell
+python -X utf8 test_imports.py
+```
+
+## Estrutura do projeto
+
+```text
+analysis/          Análises de curtailment, spreads e oportunidades BESS
+config/            Configurações e parâmetros
+data_collectors/   Coletores ONS, CCEE e ANEEL e utilitários de cache
+models/            Modelos de dados
+visualization/     Dashboard Streamlit, carregamento de dados e gráficos
+main.py            Pipeline de linha de comando
+test_imports.py    Smoke test
+```

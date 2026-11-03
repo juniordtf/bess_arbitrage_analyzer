@@ -685,7 +685,11 @@ def main():
 
     logger.info("=" * 80)
     logger.info(" BESS ARBITRAGE ANALYZER - Mapeamento de Oportunidades")
-    logger.info(" Fonte de dados: ONS (geração/PLD) + ANEEL (capacidade/saturação)")
+    logger.info(
+        " Fonte de dados: ONS (geração/COFF e fallback de PLD) + "
+        "CCEE (PLD primário: https://dadosabertos.ccee.org.br) + "
+        "ANEEL (capacidade/saturação)"
+    )
     logger.info("=" * 80)
 
     if not validate_environment():

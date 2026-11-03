@@ -3,28 +3,28 @@
 BESS Arbitrage Analyzer
 ========================
 
-Solução de análise de dados abertos do ONS e ANEEL para mapeamento de
-restrições de geração por submercado e identificação de oportunidades
+Solução de análise de dados abertos do ONS, CCEE e ANEEL para mapeamento
+de restrições de geração por submercado e identificação de oportunidades
 de instalação de BESS (Battery Energy Storage System) para arbitragem
 de energia.
 
 Módulos principais:
 - config: configurações e parâmetros do sistema
 - models: modelos de dados (dataclasses) usados em todo o pipeline
-- data_collectors: coletores de dados ONS e ANEEL
+- data_collectors: coletores de dados ONS, CCEE e ANEEL
 - analysis: motores de análise (curtailment, spread, oportunidades BESS)
 - visualization: dashboard e visualizações
 
 Exemplo de uso rápido:
 
     from bess_arbitrage_analyzer import (
-        ONSDataCollector, ANEELDataCollector,
+        ONSDataCollector, CCEEDataCollector, ANEELDataCollector,
         CurtailmentAnalyzer, PriceSpreadAnalyzer, BESSOpportunityFinder,
         TipoFonte
     )
 
     ons = ONSDataCollector()
-    registros_pld = ons.get_pld_horario(data_inicio, data_fim)
+    registros_pld = CCEEDataCollector().get_pld_horario(data_inicio, data_fim)
     registros_geracao = ons.get_geracao_por_fonte(TipoFonte.EOLICA, data_inicio, data_fim)
 
     finder = BESSOpportunityFinder()

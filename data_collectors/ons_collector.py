@@ -457,7 +457,7 @@ class ONSDataCollector:
                     caminho,
                     sep=";",
                     usecols=lambda coluna: coluna.strip().lower() in self._COFF_COLUMNS,
-                    chunksize=100_000,
+                    chunksize=10_000,
                     low_memory=False,
                 )
                 for bloco in leitor:

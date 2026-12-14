@@ -330,28 +330,31 @@ class ANEELDataCollector:
         columns_lower = {c.lower().strip(): c for c in df.columns}
 
         col_patterns = {
-            'nome_usina': ['nom_empreendimento', 'nome_usina', 'nm_usina',
+            'nome_usina': ['nom_empreendimento', 'nomempreendimento', 'nome_usina', 'nm_usina',
                            'nom_usina', 'empreendimento'],
-            'fonte': ['sig_tipogeracao', 'tip_combustivel', 'sigla_fonte',
+            'fonte': ['sig_tipogeracao', 'sigtipogeracao', 'tip_combustivel', 'sigla_fonte',
                       'fonte', 'tipo_fonte', 'dsc_fonte'],
-            'uf': ['sig_uf', 'uf', 'sg_uf', 'estado'],
+            'uf': ['sig_uf', 'sigufprincipal', 'uf', 'sg_uf', 'estado'],
             'potencia_outorgada_mw': ['mda_potenciaoutorgadakw', 'potencia_outorgada',
-                                       'val_potenciaoutorgada'],
+                                       'mdapotenciaoutorgadakw', 'val_potenciaoutorgada'],
             'potencia_fiscalizada_mw': ['mda_potenciafiscalizadakw', 'potencia_fiscalizada',
-                                          'val_potenciafiscalizada'],
+                                          'mdapotenciafiscalizadakw', 'val_potenciafiscalizada'],
             'data_entrada_operacao': ['dat_entradaoperacao', 'data_operacao',
-                                        'dat_inicio_operacao'],
-            'situacao': ['dsc_situacaoacompanhamento', 'situacao', 'dsc_situacao'],
-            'ceg': ['cod_ceg', 'ceg', 'codigo_ceg'],
-            'municipio': ['nom_municipio', 'municipio'],
+                                        'datentradaoperacao', 'dat_inicio_operacao'],
+            'situacao': ['dsc_situacaoacompanhamento', 'situacao', 'dsc_situacao',
+                         'dscfaseusina'],
+            'ceg': ['cod_ceg', 'codceg', 'ceg', 'codigo_ceg'],
+            'municipio': ['nom_municipio', 'municipio', 'dscmuninicpios'],
         }
-
         resultado = pd.DataFrame()
+        colunas_origem = {}
 
         for campo_destino, candidatos in col_patterns.items():
             for cand in candidatos:
                 if cand in columns_lower:
-                    resultado[campo_destino] = df[columns_lower[cand]]
+                    coluna_origem = columns_lower[cand]
+                    resultado[campo_destino] = df[coluna_origem]
+                    colunas_origem[campo_destino] = coluna_origem
                     break
             else:
                 resultado[campo_destino] = None
@@ -360,9 +363,8 @@ class ANEELDataCollector:
         for col_mw in ['potencia_outorgada_mw', 'potencia_fiscalizada_mw']:
             if col_mw in resultado.columns:
                 resultado[col_mw] = resultado[col_mw].apply(self._to_float)
-                # Heurística: se os valores parecem estar em kW (muito altos),
-                # converte para MW. SIGA costuma trazer em kW.
-                if resultado[col_mw].median() > 10000:
+                unidade_origem = colunas_origem.get(col_mw, '').lower()
+                if unidade_origem.endswith('kw') or resultado[col_mw].median() > 10000:
                     resultado[col_mw] = resultado[col_mw] / 1000.0
 
         # Normaliza fonte
@@ -421,7 +423,7 @@ class ANEELDataCollector:
             return pd.DataFrame()
 
         df_agregado = df_empreendimentos.groupby(
-            ['submercado', 'fonte'], dropna=False
+            ['submercado', 'fonte'], dropna=False, sort=False
         ).agg(
             potencia_total_mw=('potencia_fiscalizada_mw', 'sum'),
             num_usinas=('nome_usina', 'count')

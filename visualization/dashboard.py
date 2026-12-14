@@ -14,8 +14,10 @@ Execução:
 """
 
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 from datetime import datetime, timedelta
+import logging
 import sys
 from pathlib import Path
 
@@ -43,6 +45,8 @@ from visualization.charts import (
     grafico_comparativo_oportunidades, grafico_sensibilidade_heatmap,
     formatar_moeda, formatar_numero_grande,
 )
+
+logger = logging.getLogger(__name__)
 
 
 # ======================================================================
@@ -90,6 +94,15 @@ def render_sidebar() -> dict:
         default=['EOLICA', 'SOLAR'],
     )
 
+    incluir_coff = st.sidebar.checkbox(
+        "Incluir restrições COFF detalhadas",
+        value=False,
+        help=(
+            "Os arquivos mensais do ONS são grandes e podem exigir bastante "
+            "memória. Ative para incluir registros oficiais por usina."
+        ),
+    )
+
     st.sidebar.divider()
     st.sidebar.subheader("⚙️ Premissas Técnico-Econômicas")
 
@@ -123,6 +136,7 @@ def render_sidebar() -> dict:
         'data_fim': data_fim,
         'submercado': submercado,
         'fontes': tuple(fontes) if fontes else ('EOLICA', 'SOLAR'),
+        'incluir_coff': incluir_coff,
         'eficiencia': eficiencia,
         'capex_mwh': float(capex_mwh),
         'capex_mw': float(capex_mw),
@@ -141,11 +155,13 @@ def _carregar_dados_completos(params: dict):
     )
     registros_coff_eolica = (
         load_coff_data('EOLICA', params['data_inicio'], params['data_fim'])
-        if 'EOLICA' in params['fontes'] else []
+        if params.get('incluir_coff', False)
+        and 'EOLICA' in params['fontes'] else []
     )
     registros_coff_solar = (
         load_coff_data('SOLAR', params['data_inicio'], params['data_fim'])
-        if 'SOLAR' in params['fontes'] else []
+        if params.get('incluir_coff', False)
+        and 'SOLAR' in params['fontes'] else []
     )
     registros_pld = load_pld_data(params['data_inicio'], params['data_fim'])
 
@@ -174,6 +190,7 @@ def carregar_dados(params: dict):
                 df_perfil_aneel,
             ) = _carregar_dados_completos(params)
         except Exception as e:
+            logger.exception("Falha ao carregar os dados para o dashboard")
             st.error(f"❌ Erro ao carregar dados: {e}")
             st.stop()
 
@@ -811,6 +828,55 @@ def render_tab_oportunidades(oportunidades, df_oportunidades, params: dict):
 
 
 # ======================================================================
+# ABA 6: MAPA DO SIN
+# ======================================================================
+@st.cache_data(show_spinner=False)
+def _carregar_mapa_sin() -> str:
+    """Carrega o mapa interativo da base integrada de geração e transmissão da EPE."""
+    caminho_mapa = _ROOT_DIR / "visualization" / "assets" / "mapa_eletrico.html"
+    return caminho_mapa.read_text(encoding="utf-8")
+
+
+def render_tab_mapa_sin(df_oportunidades=None):
+    """Exibe a rede elétrica do SIN junto ao ranking de oportunidades por submercado."""
+    st.header("🗺️ Mapa do Sistema Interligado Nacional")
+    st.markdown(
+        "Explore barramentos, linhas de transmissão, usinas e resultados de "
+        "simulação da base integrada da EPE. O mapa oferece contexto elétrico "
+        "para as oportunidades de BESS identificadas nesta análise."
+    )
+    components.html(_carregar_mapa_sin(), height=760, scrolling=True)
+
+    st.caption(
+        "O ranking abaixo é calculado por submercado, não por barramento. "
+        "A base e suas simulações são referenciais e não substituem estudos "
+        "de acesso, conexão, capacidade disponível ou avaliação locacional."
+    )
+
+    if df_oportunidades is not None and not df_oportunidades.empty:
+        colunas = [
+            "submercado",
+            "score_atratividade",
+            "energia_disponivel_mwh",
+            "capacidade_recomendada_mwh",
+            "potencia_recomendada_mw",
+        ]
+        st.subheader("Oportunidades por submercado")
+        st.dataframe(
+            df_oportunidades[colunas].head(10).style.format({
+                "score_atratividade": "{:.1f}",
+                "energia_disponivel_mwh": "{:,.0f}",
+                "capacidade_recomendada_mwh": "{:,.0f}",
+                "potencia_recomendada_mw": "{:,.0f}",
+            }),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.info("Nenhuma oportunidade de BESS foi identificada para o período e filtros atuais.")
+
+
+# ======================================================================
 # FUNÇÃO PRINCIPAL (ORQUESTRAÇÃO)
 # ======================================================================
 def main():
@@ -846,14 +912,21 @@ def main():
         f"{len(registros_pld):,} registros de PLD e "
         f"{len(registros_coff_eolica) + len(registros_coff_solar):,} registros COFF."
     )
+    if not params['incluir_coff']:
+        st.info(
+            "Restrições COFF detalhadas não foram carregadas para reduzir o "
+            "consumo de memória. A análise usa os dados de geração e PLD "
+            "disponíveis; ative a opção na barra lateral para incluir COFF."
+        )
 
     # --- Navegação por abas ---
-    tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
         "📊 Visão Geral",
         "⚡ Curtailment",
         "💹 Spread de Preços",
         "🔄 Simulação BESS",
-        "💡 Oportunidades"
+        "💡 Oportunidades",
+        "🗺️ Mapa do SIN",
     ])
 
     with tab1:
@@ -880,6 +953,12 @@ def main():
             render_tab_oportunidades(oportunidades, df_oportunidades, params)
         else:
             st.info("ℹ️ Nenhuma oportunidade disponível para análise detalhada.")
+
+    with tab6:
+        df_oportunidades_mapa = (
+            resultado_visao_geral[1] if resultado_visao_geral else None
+        )
+        render_tab_mapa_sin(df_oportunidades_mapa)
 
     # --- Footer ---
     st.divider()

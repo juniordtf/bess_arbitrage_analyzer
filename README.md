@@ -17,6 +17,8 @@ pipeline de linha de comando e um dashboard interativo.
   utilizado como fonte primária. O ONS pode ser utilizado como fallback.
 - [ANEEL — Dados Abertos](https://dadosabertos.aneel.gov.br/): dados de
   empreendimentos usados no perfil de capacidade e saturação de mercado.
+- [EPE — Base Integrada de Geração e Transmissão](https://github.com/EPE-GOV-BR/BaseDadosGT):
+  topologia elétrica e simulações de referência exibidas na aba Mapa do SIN.
 
 Os dados disponíveis e sua granularidade dependem dos datasets publicados por
 cada órgão e do período solicitado. Quando não há dados COFF, a análise indica
@@ -65,7 +67,17 @@ Python desse ambiente diretamente:
 ```
 
 O dashboard permite explorar a visão geral, curtailment, spreads de PLD,
-simulações de operação e oportunidades. Também oferece exportação dos
+simulações de operação, oportunidades e o mapa interativo do SIN com
+barramentos, linhas e usinas. A aba do mapa também exibe o ranking de
+oportunidades por submercado para contextualizar a análise locacional. O mapa
+usa a base integrada da EPE incluída em `visualization/assets/mapa_eletrico.html`
+e requer internet para carregar a biblioteca Leaflet e o mapa-base do
+OpenStreetMap. O ranking por submercado não indica um barramento específico nem
+substitui estudos de acesso ou conexão. A coleta detalhada de restrições COFF
+fica desativada inicialmente devido ao tamanho dos arquivos mensais do ONS;
+ative **Incluir restrições COFF detalhadas** na barra lateral para carregá-los.
+Sem COFF, a análise usa os dados de geração e PLD disponíveis. O dashboard
+oferece exportação dos
 resultados disponíveis em CSV e JSON.
 
 ### Pipeline de linha de comando

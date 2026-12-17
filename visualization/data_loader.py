@@ -108,18 +108,6 @@ def load_coff_data(fonte: str,
         return []
 
 
-@st.cache_data(ttl=3600, show_spinner="Coletando dados de PLD do ONS...")
-def load_pld_data(data_inicio: datetime, data_fim: datetime) -> List[RegistroPLD]:
-    """Carrega dados de PLD horário do ONS (cacheado por 1h)"""
-    collector = get_ons_collector()
-    try:
-        return collector.get_pld_horario(data_inicio, data_fim)
-    except Exception as e:
-        logger.error(f"Erro ao carregar PLD: {e}")
-        st.error(f"❌ Erro crítico ao carregar PLD: {e}")
-        return []
-
-
 @st.cache_data(ttl=86400, show_spinner="Coletando perfil de mercado ANEEL...")
 def load_aneel_profile() -> pd.DataFrame:
     """Carrega perfil de capacidade/saturação ANEEL (cacheado por 24h)"""
@@ -129,6 +117,48 @@ def load_aneel_profile() -> pd.DataFrame:
     except Exception as e:
         logger.warning(f"Erro ao carregar perfil ANEEL (não crítico): {e}")
         return pd.DataFrame()
+
+
+@st.cache_data(ttl=86400, show_spinner="Mapeando usinas solares/eólicas (ANEEL SIGA)...")
+def load_renewable_sites() -> list:
+    """
+    Carrega usinas solares/eólicas georreferenciadas da ANEEL (SIGA) como
+    uma lista compacta de dicts para injeção no mapa do SIN, ponderando a
+    triagem de locais de BESS pela capacidade real (MW) das renováveis.
+
+    Retorna lista vazia (fallback) se a ANEEL estiver indisponível - o
+    mapa então recai para a contagem de barramentos de conexão (UFV/EOL).
+    """
+    collector = get_aneel_collector()
+    try:
+        df = collector.get_renewable_sites()
+    except Exception as e:
+        logger.warning(f"Não foi possível mapear usinas renováveis da ANEEL: {e}")
+        return []
+
+    if df is None or df.empty:
+        return []
+
+    # Agrega a capacidade (MW) por fonte numa grade fina (~0,1° ≈ 11 km)
+    # para reduzir o volume injetado no mapa sem perder a distribuição
+    # espacial - a camada de BESS reagrupa em células de ~0,5° de qualquer
+    # forma, então a perda de resolução é irrelevante para a triagem.
+    df = df.copy()
+    df["glat"] = (df["latitude"] / 0.1).round() * 0.1
+    df["glng"] = (df["longitude"] / 0.1).round() * 0.1
+    agregado = (
+        df.groupby(["glat", "glng", "type"], as_index=False)["capacity_mw"].sum()
+    )
+
+    return [
+        {
+            "lat": round(float(row.glat), 2),
+            "lng": round(float(row.glng), 2),
+            "type": row.type,
+            "mw": round(float(row.capacity_mw), 1),
+        }
+        for row in agregado.itertuples()
+    ]
 
 
 @st.cache_data(ttl=3600)

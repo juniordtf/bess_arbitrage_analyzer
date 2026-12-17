@@ -523,9 +523,31 @@ class CurtailmentAnalyzer:
         Essencial para dimensionar BESS: um evento de 4h consecutivas
         de curtailment de 100MW representa 400MWh de energia potencial
         para absorção - isso define capacidade mínima recomendada.
+
+        REQUISITO DE DADOS: esta inferência depende de geração PROGRAMADA
+        distinta da VERIFICADA (curtailment = programada - verificada). O
+        dataset de geração atualmente coletado do ONS (geracao_usina_2_ho)
+        fornece apenas geração verificada; quando a programada não está
+        disponível, o curtailment inferido é sempre zero e este método
+        não detecta eventos. Nesse caso, a medição de curtailment real
+        deve vir do dataset oficial de Restrição COFF.
         """
         df = self._registros_to_df(registros)
         if df.empty:
+            return []
+
+        # Sinaliza explicitamente quando a via programada-vs-verificada é
+        # inoperante (sem geração programada distinta), para não dar a falsa
+        # impressão de "ausência de curtailment" - apenas ausência do dado.
+        if float(df['curtailment_mw'].abs().sum()) == 0.0:
+            logger.warning(
+                "Inferência programada-vs-verificada inoperante: os registros "
+                "de geração não possuem geração programada distinta da "
+                "verificada (o dataset de geração do ONS fornece apenas "
+                "geração verificada). Nenhum evento de curtailment será "
+                "detectado por esta via - utilize o dataset oficial de "
+                "Restrição COFF para medir curtailment real."
+            )
             return []
 
         df = df.sort_values(['submercado', 'fonte', 'timestamp'])

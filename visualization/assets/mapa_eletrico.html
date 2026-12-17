@@ -17,19 +17,32 @@
       box-shadow: 0 1px 5px rgba(0,0,0,.35); font-family: sans-serif;
     }
     .simulation-control select { margin: 0 4px; }
+    .simulation-control label { display: inline-block; margin-right: 6px; }
+    .bess-candidate { background: none; border: none; }
+    .bess-pin {
+      background: #f9a825; border: 2px solid #4e342e; border-radius: 50%;
+      width: 24px; height: 24px; line-height: 20px; text-align: center;
+      font: bold 12px sans-serif; color: #3e2723;
+      box-shadow: 0 0 4px rgba(0,0,0,.5);
+    }
   </style>
 </head>
 <body>
   <div id="map"></div>
   <div class="simulation-control">
-    <strong>Simulacao</strong>
-    <select id="simulation-date" title="Ano da simulacao"></select>
-    <select id="simulation-block" title="Bloco">
-      <option value="1">Bloco 1</option>
-      <option value="2">Bloco 2</option>
-      <option value="3">Bloco 3</option>
-      <option value="4">Bloco 4</option>
-    </select>
+    <strong>Cenario (base integrada EPE)</strong><br>
+    <label>Horizonte
+      <select id="simulation-date" title="Caso base de referencia ou horizonte de projecao da EPE"></select>
+    </label>
+    <label>Patamar de carga
+      <select id="simulation-block" title="Patamar de carga (nivel de demanda do caso)">
+        <option value="1">Patamar 1</option>
+        <option value="2">Patamar 2</option>
+        <option value="3">Patamar 3</option>
+        <option value="4">Patamar 4</option>
+      </select>
+    </label>
+    <div id="simulation-summary" style="margin-top:7px; font-size:12px; color:#333; max-width:260px;"></div>
   </div>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
@@ -138,10 +151,12 @@
       loadLayer.clearLayers();
       circuitStatusLayer.clearLayers();
       const key = selectedKey();
+      let nTensao = 0, nCarga = 0, cargaTotalMw = 0, nCircuito = 0;
 
       buses.forEach(bus => {
         const voltage = busVoltages[bus.code]?.[key];
         if (voltage !== undefined) {
+          nTensao += 1;
           L.circleMarker([bus.latitude, bus.longitude], {
             radius: 5,
             color: "#ffffff",
@@ -156,6 +171,8 @@
 
         const load = busLoads[bus.code]?.[key];
         if (load !== undefined && load > 0) {
+          nCarga += 1;
+          cargaTotalMw += load;
           L.circleMarker([bus.latitude, bus.longitude], {
             radius: Math.min(16, 2 + Math.sqrt(load)),
             color: "#512da8",
@@ -172,6 +189,7 @@
       circuits.forEach(circuit => {
         const status = circuitStatuses[circuit.code]?.[key];
         if (status !== undefined) {
+          nCircuito += 1;
           L.polyline([circuit.from, circuit.to], {
             color: status === 1 ? "#00bcd4" : "#9e9e9e",
             weight: status === 1 ? 2 : 1.2,
@@ -183,32 +201,222 @@
           ).addTo(circuitStatusLayer);
         }
       });
+
+      const nBess = updateBessCandidates(key);
+      atualizarResumo(nTensao, nCarga, cargaTotalMw, nCircuito, nBess);
+    }
+
+    // Mostra, para o cenario selecionado, o que de fato esta disponivel.
+    // Os horizontes futuros (2030+) trazem sobretudo a projecao de carga;
+    // a solucao de tensao e a topologia completa constam no caso base.
+    function atualizarResumo(nTensao, nCarga, cargaTotalMw, nCircuito, nBess) {
+      const resumo = document.getElementById("simulation-summary");
+      if (!resumo) return;
+      const data = document.getElementById("simulation-date").value;
+      const ehBase = data === BASE_CASE;
+      const cargaFmt = cargaTotalMw.toLocaleString("pt-BR", {maximumFractionDigits: 0});
+      const linhas = [
+        ehBase ? "Caso base de referencia" : `Horizonte de projecao ${data.slice(0, 4)}`,
+        `Carga: <strong>${cargaFmt} MW</strong> em ${nCarga} barras`,
+        `Tensao: ${nTensao > 0 ? nTensao + " barras" : "nao publicada neste horizonte"}`,
+        `Circuitos: ${nCircuito > 0 ? nCircuito + " registros" : "sem alteracoes neste horizonte"}`,
+        `Candidatos a BESS: <strong>${nBess}</strong> locais` +
+          (bessUsaCapacidade ? " (renovavel por MW)" : " (renovavel por contagem)")
+      ];
+      if (!ehBase && nTensao === 0) {
+        linhas.push("<em>Tensao e topologia completas: ver 'Caso base'.</em>");
+      }
+      resumo.innerHTML = linhas.join("<br>");
+    }
+
+    // A base integrada da EPE registra o caso de referencia sem data real
+    // (1900/01/01) e os horizontes de projecao como datas anuais futuras.
+    const BASE_CASE = "1900/01/01";
+    function dateLabel(date) {
+      if (date === BASE_CASE) return "Caso base (referencia)";
+      const ano = date.slice(0, 4);
+      const mes = date.slice(5, 7);
+      return mes === "01" ? ano : `${ano}-${mes}`;
+    }
+
+    // ============================================================
+    // CANDIDATOS A BESS - integra o mapa a analise de arbitragem.
+    // Triagem locacional que combina tres criterios:
+    //  (1) proximidade de geracao renovavel - ponderada pela capacidade
+    //      (MW) das usinas solares/eolicas da ANEEL (window.__renewableSites)
+    //      quando disponivel, ou pela contagem de barramentos UFV/EOL caso
+    //      contrario - fonte de energia barata/curtailada para carregar;
+    //  (2) demanda local no cenario selecionado (carga projetada) -
+    //      valor de descarga; recalculada a cada horizonte/patamar;
+    //  (3) capacidade de conexao na transmissao (barramento >= 138 kV),
+    //      com bonus para nos eletricamente fracos (tensao < 0,95 pu no
+    //      caso base), onde o BESS tambem agrega suporte de tensao.
+    // Triagem indicativa - nao substitui estudo de acesso/fluxo de potencia.
+    // ============================================================
+    const bessCandidateLayer = L.layerGroup();
+    const BESS_CELL = 0.5;        // ~55 km por celula de agregacao espacial
+    const BESS_MAX = 12;          // numero de locais candidatos exibidos
+    const bessCellId = (lat, lng) =>
+      `${Math.round(lat / BESS_CELL)}_${Math.round(lng / BESS_CELL)}`;
+
+    // Geracao renovavel por celula. Preferimos a CAPACIDADE (MW) real das
+    // usinas solares/eolicas da ANEEL (SIGA), injetada pelo dashboard em
+    // window.__renewableSites; sem esse dado, caimos para a contagem de
+    // barramentos de conexao (UFV/EOL) presentes na base do mapa.
+    const bessSolarCount = {}, bessWindCount = {};
+    buses.forEach(bus => {
+      const id = bessCellId(bus.latitude, bus.longitude);
+      if (bus.name && bus.name.indexOf("UFV") >= 0)
+        bessSolarCount[id] = (bessSolarCount[id] || 0) + 1;
+      if (bus.name && bus.name.indexOf("EOL") >= 0)
+        bessWindCount[id] = (bessWindCount[id] || 0) + 1;
+    });
+
+    const renewableSites = Array.isArray(window.__renewableSites)
+      ? window.__renewableSites : [];
+    const bessUsaCapacidade = renewableSites.length > 0;
+    const bessSolarMw = {}, bessWindMw = {};
+    renewableSites.forEach(site => {
+      if (typeof site.lat !== "number" || typeof site.lng !== "number") return;
+      const id = bessCellId(site.lat, site.lng);
+      const mw = site.mw || 0;
+      if (site.type === "solar") bessSolarMw[id] = (bessSolarMw[id] || 0) + mw;
+      else if (site.type === "wind") bessWindMw[id] = (bessWindMw[id] || 0) + mw;
+    });
+
+    // Celulas efetivas usadas no score: MW quando disponivel, senao contagem.
+    const bessSolarCell = bessUsaCapacidade ? bessSolarMw : bessSolarCount;
+    const bessWindCell = bessUsaCapacidade ? bessWindMw : bessWindCount;
+
+    // Nos eletricamente fracos no caso base (menor tensao pu observada).
+    const bessBaseWeak = {};
+    Object.entries(busVoltages).forEach(([code, perKey]) => {
+      let minV = Infinity;
+      Object.entries(perKey).forEach(([k, v]) => {
+        if (k.split("|")[0] === BASE_CASE && v < minV) minV = v;
+      });
+      if (minV !== Infinity) bessBaseWeak[code] = minV;
+    });
+
+    // Candidatos = pontos de conexao na transmissao (>= 138 kV).
+    const bessCandidateBuses = buses.filter(bus => (bus.voltage || 0) >= 138);
+
+    function bessNeighborsSum(cellMap, lat, lng) {
+      const ci = Math.round(lat / BESS_CELL), cj = Math.round(lng / BESS_CELL);
+      let total = 0;
+      for (let di = -1; di <= 1; di++)
+        for (let dj = -1; dj <= 1; dj++)
+          total += cellMap[`${ci + di}_${cj + dj}`] || 0;
+      return total;
+    }
+
+    function updateBessCandidates(key) {
+      bessCandidateLayer.clearLayers();
+
+      // Demanda agregada por celula no cenario selecionado (O(n)).
+      const loadCell = {};
+      buses.forEach(bus => {
+        const load = busLoads[bus.code]?.[key];
+        if (load !== undefined && load > 0) {
+          const id = bessCellId(bus.latitude, bus.longitude);
+          loadCell[id] = (loadCell[id] || 0) + load;
+        }
+      });
+
+      // 1a passagem: termos brutos + maximos para normalizacao relativa.
+      const raw = [];
+      let maxRenew = 0, maxDemand = 0, maxTrans = 0;
+      bessCandidateBuses.forEach(bus => {
+        const solar = bessNeighborsSum(bessSolarCell, bus.latitude, bus.longitude);
+        const wind = bessNeighborsSum(bessWindCell, bus.latitude, bus.longitude);
+        const renew = solar + wind;
+        if (renew === 0) return;      // exige geracao renovavel por perto
+        const demand = bessNeighborsSum(loadCell, bus.latitude, bus.longitude);
+        const trans = bus.voltage || 0;
+        const weak = bessBaseWeak[bus.code] !== undefined
+          && bessBaseWeak[bus.code] < 0.95;
+        raw.push({ bus, solar, wind, renew, demand, trans, weak });
+        if (renew > maxRenew) maxRenew = renew;
+        if (demand > maxDemand) maxDemand = demand;
+        if (trans > maxTrans) maxTrans = trans;
+      });
+
+      // 2a passagem: score composto 0-100 (pesos explicitos).
+      raw.forEach(c => {
+        const sRenew = maxRenew ? c.renew / maxRenew : 0;
+        const sDemand = maxDemand ? c.demand / maxDemand : 0;
+        const sTrans = maxTrans ? c.trans / maxTrans : 0;
+        c.score = 100 * (0.40 * sRenew + 0.35 * sDemand + 0.25 * sTrans)
+          + (c.weak ? 8 : 0);
+        if (c.score > 100) c.score = 100;
+      });
+      raw.sort((a, b) => b.score - a.score);
+      const top = raw.slice(0, BESS_MAX);
+
+      top.forEach((c, i) => {
+        const rank = i + 1;
+        const icon = L.divIcon({
+          className: "bess-candidate",
+          html: `<div class="bess-pin">${rank}</div>`,
+          iconSize: [24, 24],
+          iconAnchor: [12, 12]
+        });
+        const demandFmt = c.demand.toLocaleString("pt-BR", {maximumFractionDigits: 0});
+        const solarFmt = c.solar.toLocaleString("pt-BR", {maximumFractionDigits: 0});
+        const windFmt = c.wind.toLocaleString("pt-BR", {maximumFractionDigits: 0});
+        const renewLinha = bessUsaCapacidade
+          ? `Renovavel proxima: ${solarFmt} MW solar + ${windFmt} MW eolica`
+          : `Renovavel proxima: ${c.solar} conexoes solar (UFV) + ${c.wind} eolica (EOL)`;
+        L.marker([c.bus.latitude, c.bus.longitude], {icon: icon, zIndexOffset: 1000})
+          .bindPopup(
+            `<strong>Candidato a BESS #${rank}</strong><br>` +
+            `${c.bus.name}<br>` +
+            `Score locacional: ${c.score.toFixed(0)}/100<br>` +
+            `${renewLinha}<br>` +
+            `Demanda local (cenario): ${demandFmt} MW<br>` +
+            `Conexao na transmissao: ${c.trans} kV` +
+            (c.weak ? "<br>No eletricamente fraco (< 0,95 pu no caso base)" : "") +
+            `<br><em>Carrega com excedente renovavel; descarrega na demanda local.</em>`
+          )
+          .addTo(bessCandidateLayer);
+      });
+
+      return top.length;
     }
 
     const dates = [...new Set(
       Object.values(busLoads).flatMap(values => Object.keys(values).map(key => key.split("|")[0]))
         .concat(Object.values(busVoltages).flatMap(values => Object.keys(values).map(key => key.split("|")[0])))
-    )].sort();
+        .concat(Object.values(circuitStatuses).flatMap(values => Object.keys(values).map(key => key.split("|")[0])))
+    )].sort((a, b) => {
+      // Caso base primeiro, depois os horizontes em ordem cronologica.
+      if (a === BASE_CASE) return -1;
+      if (b === BASE_CASE) return 1;
+      return a.localeCompare(b);
+    });
     const dateSelect = document.getElementById("simulation-date");
     dates.forEach(date => {
       const option = document.createElement("option");
       option.value = date;
-      option.textContent = date;
+      option.textContent = dateLabel(date);
       dateSelect.appendChild(option);
     });
-    if (dates.includes("1900/01/01")) dateSelect.value = "1900/01/01";
-    if (dateSelect.value === "" && dates.length) dateSelect.value = dates[0];
+    // Inicia no caso base: e o unico com solucao de tensao e topologia
+    // completas. Os horizontes futuros destacam a evolucao da carga.
+    dateSelect.value = dates.includes(BASE_CASE) ? BASE_CASE : (dates[0] || "");
     document.getElementById("simulation-block").addEventListener("change", updateSimulations);
     dateSelect.addEventListener("change", updateSimulations);
     updateSimulations();
 
+    bessCandidateLayer.addTo(map);
     L.control.layers(null, {
       "Barras": busLayer,
       "Circuitos": circuitLayer,
       "Fontes de energia": sourceLayer,
       "Tensao simulada": voltageLayer,
       "Carga simulada": loadLayer,
-      "Estado dos circuitos": circuitStatusLayer
+      "Estado dos circuitos": circuitStatusLayer,
+      "Locais candidatos a BESS": bessCandidateLayer
     }).addTo(map);
 
     const legend = L.control({position: "bottomright"});
@@ -220,16 +428,18 @@
         "<span style='color:#ff7f0e'>230 kV</span><br>" +
         "<span style='color:#1f77b4'>138 kV</span><br>" +
         "<span style='color:#2ca02c'>Demais niveis</span><br><br>" +
-        "<strong>Fontes georreferenciadas</strong><br>" +
+        "<strong>Fontes georreferenciadas (caso base)</strong><br>" +
         "<span style='color:#1976d2'>Hidreletrica</span><br>" +
         "<span style='color:#b71c1c'>Termica</span><br>" +
         "<span style='color:#7b1fa2'>Bateria</span><br><br>" +
-        "<strong>Simulacao</strong><br>" +
+        "<strong>Cenario (base integrada EPE)</strong><br>" +
         "<span style='color:#2e7d32'>Tensao normal (0,95 a 1,05 pu)</span><br>" +
         "<span style='color:#d32f2f'>Tensao baixa</span><br>" +
         "<span style='color:#f57c00'>Tensao alta</span><br>" +
         "<span style='color:#00bcd4'>Circuito operando</span><br>" +
         "<span style='color:#9e9e9e'>Circuito fora de operacao</span><br><br>" +
+        "<strong>Locais candidatos a BESS</strong><br>" +
+        "<span style='color:#f9a825'>&#9679; Ranking (renovavel + demanda + rede)</span><br><br>" +
         "<strong>Fontes distribuidas (sem barra em cgnd)</strong><br>" +
         Object.entries(distributedSummary).map(([label, value]) =>
           `${label}: ${value.count}`

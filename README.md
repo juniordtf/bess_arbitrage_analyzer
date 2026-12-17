@@ -72,13 +72,29 @@ barramentos, linhas e usinas. A aba do mapa também exibe o ranking de
 oportunidades por submercado para contextualizar a análise locacional. O mapa
 usa a base integrada da EPE incluída em `visualization/assets/mapa_eletrico.html`
 e requer internet para carregar a biblioteca Leaflet e o mapa-base do
-OpenStreetMap. O ranking por submercado não indica um barramento específico nem
-substitui estudos de acesso ou conexão. A coleta detalhada de restrições COFF
+OpenStreetMap. O controle **Cenário** do mapa expõe o **caso base de
+referência** da EPE (com a solução de tensão por barra e a topologia completa
+dos circuitos) e **horizontes de projeção anuais (2030–2040)**, que trazem
+sobretudo a **projeção de carga** por barra; o **Patamar de carga** seleciona o
+nível de demanda dentro de cada caso. Trata-se de uma visão **prospectiva** da
+evolução da carga e da expansão planejada, **não** de uma série histórica — a
+base não inclui anos passados, e as camadas de tensão/topologia detalhadas
+constam apenas no caso base. A camada **Locais candidatos a BESS** (ativa por
+padrão) faz uma triagem locacional dos pontos de conexão na transmissão
+(≥ 138 kV) mais promissores para armazenamento, combinando proximidade de
+geração renovável (usinas solares UFV e eólicas EOL), demanda local projetada
+no cenário selecionado e capacidade de conexão na transmissão (com bônus para
+nós eletricamente fracos); o ranking é recalculado ao trocar o horizonte ou o
+patamar. O ranking por submercado e os candidatos a BESS são indicativos, não
+apontam um barramento específico nem substituem estudos de acesso, conexão ou
+fluxo de potência. A coleta detalhada de restrições COFF
 fica desativada inicialmente devido ao tamanho dos arquivos mensais do ONS;
 ative **Incluir restrições COFF detalhadas** na barra lateral para carregá-los.
-Sem COFF, a análise usa os dados de geração e PLD disponíveis. O dashboard
-oferece exportação dos
-resultados disponíveis em CSV e JSON.
+Sem COFF, a análise usa os dados de geração e PLD disponíveis. Janelas de
+análise longas (vários meses) baixam muitos arquivos mensais e são coletadas
+**em segundo plano**: o dashboard exibe o progresso e carrega os resultados
+automaticamente quando ficam prontos, sem travar nem reiniciar a página. O
+dashboard oferece exportação dos resultados disponíveis em CSV e JSON.
 
 ### Pipeline de linha de comando
 

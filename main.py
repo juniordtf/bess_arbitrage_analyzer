@@ -14,7 +14,7 @@ Fluxo de execução:
 Uso:
     python main.py --dias 90 --output ./output
     python main.py --submercado SE --dias 180 --min-score 40
-    python main.py --use-cache-only  # não baixa dados novos, usa apenas cache local
+    python main.py --fonte-pld ons  # usa o ONS diretamente, sem tentar a CCEE
 """
 
 import argparse
@@ -23,7 +23,7 @@ import sys
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import pandas as pd
 
@@ -223,6 +223,20 @@ def collect_pld_data(ons_collector: ONSDataCollector,
         return registros
     except Exception as e:
         logger.error(f"Erro ao coletar PLD via ONS (fallback): {e}", exc_info=True)
+        return []
+
+
+def collect_pld_data_ons_only(ons_collector: ONSDataCollector,
+                                data_inicio: datetime,
+                                data_fim: datetime) -> List[RegistroPLD]:
+    """Coleta PLD exclusivamente via ONS, sem tentar CCEE (uso explícito via --fonte-pld ons)"""
+    logger.info("Coletando PLD horário (fonte exclusiva: ONS, via --fonte-pld)...")
+    try:
+        registros = ons_collector.get_pld_horario(data_inicio, data_fim)
+        logger.info(f"  -> {len(registros)} registros de PLD coletados via ONS")
+        return registros
+    except Exception as e:
+        logger.error(f"Erro ao coletar PLD via ONS: {e}", exc_info=True)
         return []
 
 
@@ -499,9 +513,14 @@ def run_pipeline(args: argparse.Namespace) -> Optional[dict]:
     registros_geracao = collect_generation_data(
         ons_collector, args.fontes, data_inicio, data_fim
     )
-    registros_pld = collect_pld_data(
-        ons_collector, ccee_collector, data_inicio, data_fim
-    )
+    if args.fonte_pld == 'ons':
+        registros_pld = collect_pld_data_ons_only(
+            ons_collector, data_inicio, data_fim
+        )
+    else:
+        registros_pld = collect_pld_data(
+            ons_collector, ccee_collector, data_inicio, data_fim
+        )
 
     if not validate_data_sufficiency(registros_geracao, registros_pld):
         return None
@@ -629,18 +648,6 @@ def run_pipeline(args: argparse.Namespace) -> Optional[dict]:
 
     return resumo
 
-def collect_pld_data_ons_only(ons_collector: ONSDataCollector,
-                                 data_inicio: datetime,
-                                 data_fim: datetime) -> List[RegistroPLD]:
-    """Coleta PLD exclusivamente via ONS, sem tentar CCEE (uso explícito via --fonte-pld ons)"""
-    logger.info("Coletando PLD horário (fonte exclusiva: ONS, via --fonte-pld)...")
-    try:
-        registros = ons_collector.get_pld_horario(data_inicio, data_fim)
-        logger.info(f"  -> {len(registros)} registros de PLD coletados via ONS")
-        return registros
-    except Exception as e:
-        logger.error(f"Erro ao coletar PLD via ONS: {e}", exc_info=True)
-        return []
 
 # ======================================================================
 # VALIDAÇÃO DE AMBIENTE

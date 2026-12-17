@@ -50,6 +50,12 @@ class BESSOpportunityFinder:
     VIDA_UTIL_ANOS_PADRAO = 15
     TAXA_DESCONTO_PADRAO = 0.10             # WACC real aproximado
 
+    # Teto físico de ciclagem para arbitragem de energia: um ciclo
+    # completo por dia é a referência prática para BESS de arbitragem
+    # (ciclos intradiários adicionais raramente compensam a degradação).
+    # Usado para limitar os ciclos anuais estimados a um valor viável.
+    MAX_CICLOS_ANUAIS = 365.0
+
     def __init__(self,
                  curtailment_analyzer: Optional[CurtailmentAnalyzer] = None,
                  spread_analyzer: Optional[PriceSpreadAnalyzer] = None,
@@ -208,13 +214,18 @@ class BESSOpportunityFinder:
             ).total_seconds() / 86400 + 1,
         )
         num_ciclos_possiveis = self._estimar_ciclos_possiveis(
-            eventos_para_dimensionamento, capacidade_mwh, periodo_dias
+            eventos_para_dimensionamento, capacidade_mwh, periodo_dias,
+            max_ciclos_anuais=self.MAX_CICLOS_ANUAIS,
         )
 
         spread_liquido = janelas['spread_liquido_rs_mwh']
-        receita_anual_rs = min(
-            energia_disponivel_mwh, capacidade_mwh * num_ciclos_possiveis
-        ) * spread_liquido
+        # Energia efetivamente ciclada por ano = capacidade x ciclos anuais.
+        # num_ciclos_possiveis já é anual e está limitado tanto pela energia
+        # disponível (anualizada) quanto pelo teto físico de ciclagem, então
+        # ambos os termos estão na mesma base temporal (ao contrário da versão
+        # anterior, que comparava energia do período com throughput anual).
+        energia_ciclada_anual_mwh = capacidade_mwh * num_ciclos_possiveis
+        receita_anual_rs = energia_ciclada_anual_mwh * spread_liquido
 
         capex_total, payback_anos = self._calcular_financeiro(
             capacidade_mwh, potencia_mw, receita_anual_rs
@@ -403,8 +414,19 @@ class BESSOpportunityFinder:
     def _estimar_ciclos_possiveis(
             eventos: List[RestricaoOperativa],
             capacidade_mwh: float,
-            periodo_dias: float) -> float:
-        """Annualizes equivalent full cycles from event energy and data coverage."""
+            periodo_dias: float,
+            max_ciclos_anuais: float = 365.0) -> float:
+        """
+        Estima os ciclos equivalentes ANUAIS a partir da energia dos
+        eventos e da cobertura temporal dos dados.
+
+        A energia disponível no período é anualizada (x365/periodo_dias)
+        e convertida em ciclos equivalentes (energia/capacidade). O
+        resultado é limitado por `max_ciclos_anuais`, que representa o
+        teto físico de ciclagem viável (p.ex. 1 ciclo/dia), evitando
+        estimativas de receita irrealistas quando a energia disponível
+        excede a capacidade de ciclagem do ativo.
+        """
         if capacidade_mwh <= 0 or periodo_dias <= 0:
             return 0.0
 
@@ -413,7 +435,8 @@ class BESSOpportunityFinder:
             for evento in eventos
         )
         ciclos_no_periodo = energia_disponivel_mwh / capacidade_mwh
-        return ciclos_no_periodo * 365 / periodo_dias
+        ciclos_anuais = ciclos_no_periodo * 365 / periodo_dias
+        return min(ciclos_anuais, max_ciclos_anuais)
 
     @staticmethod
     def _arredondar_para_padrao(valor: float, opcoes_padrao: List[float]) -> float:

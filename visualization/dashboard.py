@@ -19,6 +19,7 @@ import pandas as pd
 from datetime import datetime, timedelta
 import logging
 import sys
+import time
 from pathlib import Path
 
 # Garante que o diretório raiz do projeto está no path
@@ -31,9 +32,12 @@ from models.data_models import TipoFonte
 
 from visualization.data_loader import (
     load_generation_data, load_coff_data, load_pld_data, load_aneel_profile,
+    load_renewable_sites,
     convert_registros_to_df, convert_pld_to_df, filter_by_submercado,
     get_curtailment_analyzer, get_spread_analyzer, get_opportunity_finder,
 )
+
+from visualization.background import start_data_job
 
 from visualization.charts import (
     grafico_ranking_submercados, cards_kpi_resumo,
@@ -129,6 +133,9 @@ def render_sidebar() -> dict:
     st.sidebar.divider()
     if st.sidebar.button("🔄 Forçar atualização de dados (limpar cache)"):
         st.cache_data.clear()
+        # Descarta também o trabalho de coleta já concluído para que uma nova
+        # coleta em segundo plano seja disparada no próximo rerun.
+        st.session_state.pop('data_job', None)
         st.sidebar.success("Cache limpo! Dados serão recarregados.")
 
     return {
@@ -147,52 +154,76 @@ def render_sidebar() -> dict:
 # ======================================================================
 # CARREGAMENTO CENTRAL DE DADOS (compartilhado entre abas)
 # ======================================================================
-@st.cache_data(ttl=3600, show_spinner=False)
-def _carregar_dados_completos(params: dict):
-    """Wrapper único de carregamento, evita duplicar chamadas entre abas"""
-    registros_geracao = load_generation_data(
-        params['fontes'], params['data_inicio'], params['data_fim']
-    )
-    registros_coff_eolica = (
-        load_coff_data('EOLICA', params['data_inicio'], params['data_fim'])
-        if params.get('incluir_coff', False)
-        and 'EOLICA' in params['fontes'] else []
-    )
-    registros_coff_solar = (
-        load_coff_data('SOLAR', params['data_inicio'], params['data_fim'])
-        if params.get('incluir_coff', False)
-        and 'SOLAR' in params['fontes'] else []
-    )
-    registros_pld = load_pld_data(params['data_inicio'], params['data_fim'])
-
-    df_perfil_aneel = pd.DataFrame()
-    if params['incluir_aneel']:
-        df_perfil_aneel = load_aneel_profile()
-
+def _data_job_key(params: dict) -> tuple:
+    """
+    Chave que identifica a COLETA de dados. Inclui apenas o que afeta o
+    download (período, fontes, COFF, ANEEL). Submercado e premissas
+    econômicas (eficiência/CAPEX) não entram: são aplicados depois, de forma
+    barata, sem refazer a coleta.
+    """
     return (
+        params['data_inicio'].date().isoformat(),
+        params['data_fim'].date().isoformat(),
+        tuple(sorted(params['fontes'])),
+        bool(params['incluir_coff']),
+        bool(params['incluir_aneel']),
+    )
+
+
+def _render_progresso_coleta(job) -> None:
+    """Exibe o progresso da coleta em segundo plano."""
+    st.info(
+        "⏳ **Coletando os dados em segundo plano.** Janelas longas baixam "
+        "vários arquivos mensais do ONS e o PLD da CCEE; a página se atualiza "
+        "sozinha e mostra os resultados quando a coleta terminar. "
+        "Mantenha esta aba aberta."
+    )
+    st.progress(min(0.99, max(0.02, job.progress)), text=job.message)
+    st.caption(
+        f"Tempo decorrido: {job.elapsed_s:.0f}s. Para trocar o período ou os "
+        f"filtros, ajuste a barra lateral a qualquer momento."
+    )
+
+
+def obter_dados_em_background(params: dict):
+    """
+    Dispara (ou reaproveita) a coleta de dados em segundo plano e devolve o
+    resultado já filtrado por submercado quando pronto.
+
+    Retorna ``None`` enquanto a coleta está em andamento (renderiza a UI de
+    progresso e reagenda a página) ou em caso de erro / ausência de PLD.
+    """
+    key = _data_job_key(params)
+    job = st.session_state.get('data_job')
+
+    if job is None or job.key != key:
+        job = start_data_job(key, params)
+        st.session_state['data_job'] = job
+
+    if job.status == 'running':
+        _render_progresso_coleta(job)
+        # Rerun curto: cada execução do script dura ~1s, evitando o timeout do
+        # websocket que reiniciava a página ("volta ao ponto inicial") em
+        # análises longas. O trabalho pesado corre na thread de segundo plano.
+        time.sleep(1.0)
+        st.rerun()
+        return None
+
+    if job.status == 'error':
+        st.error(f"❌ Erro ao coletar dados: {job.error}")
+        if st.button("🔄 Tentar novamente"):
+            st.session_state.pop('data_job', None)
+            st.rerun()
+        return None
+
+    # job.status == 'done'
+    (
         registros_geracao,
         registros_coff_eolica,
         registros_coff_solar,
         registros_pld,
         df_perfil_aneel,
-    )
-
-
-def carregar_dados(params: dict):
-    """Carrega dados com spinner visível e tratamento de erro amigável"""
-    with st.spinner("🔍 Coletando e processando dados do ONS, CCEE e ANEEL..."):
-        try:
-            (
-                registros_geracao,
-                registros_coff_eolica,
-                registros_coff_solar,
-                registros_pld,
-                df_perfil_aneel,
-            ) = _carregar_dados_completos(params)
-        except Exception as e:
-            logger.exception("Falha ao carregar os dados para o dashboard")
-            st.error(f"❌ Erro ao carregar dados: {e}")
-            st.stop()
+    ) = job.result
 
     if not registros_pld:
         st.error(
@@ -200,12 +231,14 @@ def carregar_dados(params: dict):
             "Tente expandir a janela de análise ou verificar a conectividade "
             "com os portais de dados abertos da CCEE e do ONS."
         )
-        st.stop()
+        if st.button("🔄 Refazer coleta"):
+            st.session_state.pop('data_job', None)
+            st.rerun()
+        return None
 
     registros_geracao_f, registros_pld_f = filter_by_submercado(
         registros_geracao, registros_pld, params['submercado']
     )
-
     registros_coff_eolica_f = [
         r for r in registros_coff_eolica
         if params['submercado'] in (None, 'TODOS')
@@ -837,19 +870,88 @@ def _carregar_mapa_sin() -> str:
     return caminho_mapa.read_text(encoding="utf-8")
 
 
+def _injetar_usinas_renovaveis(html: str, sites: list) -> str:
+    """
+    Injeta as usinas solares/eólicas georreferenciadas (ANEEL SIGA) no mapa
+    como ``window.__renewableSites``, lido pela camada de candidatos a BESS
+    para ponderar a proximidade de geração pela capacidade real (MW).
+
+    Sem esses dados (ANEEL indisponível), o HTML é devolvido inalterado e a
+    camada recai para a contagem de barramentos de conexão (UFV/EOL).
+    """
+    import json
+
+    marcador = '<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>'
+    if not sites or marcador not in html:
+        return html
+
+    payload = json.dumps(sites, ensure_ascii=False)
+    injecao = marcador + f'\n  <script>window.__renewableSites = {payload};</script>'
+    return html.replace(marcador, injecao, 1)
+
+
 def render_tab_mapa_sin(df_oportunidades=None):
     """Exibe a rede elétrica do SIN junto ao ranking de oportunidades por submercado."""
     st.header("🗺️ Mapa do Sistema Interligado Nacional")
     st.markdown(
-        "Explore barramentos, linhas de transmissão, usinas e resultados de "
-        "simulação da base integrada da EPE. O mapa oferece contexto elétrico "
-        "para as oportunidades de BESS identificadas nesta análise."
+        "Explore barramentos, linhas de transmissão e usinas da base integrada "
+        "de geração e transmissão da EPE, junto ao cenário elétrico de referência."
     )
-    components.html(_carregar_mapa_sin(), height=760, scrolling=True)
+    st.info(
+        "**Como ler o controle \"Cenário\" (canto superior do mapa):** a base "
+        "da EPE traz um **caso base de referência** (que concentra a solução de "
+        "tensão por barra e a topologia completa dos circuitos) e **horizontes "
+        "de projeção anuais (2030–2040)**, que trazem sobretudo a **projeção de "
+        "carga** por barra. Selecione o **Horizonte** para comparar a carga "
+        "projetada ao longo dos anos e o **Patamar de carga** (nível de demanda) "
+        "dentro de cada caso. O quadro de resumo no mapa indica o que está "
+        "disponível em cada seleção.\n\n"
+        "⚠️ Esta é uma visão **prospectiva** (evolução futura da carga e da "
+        "expansão planejada), **não** uma série histórica — a base não contém "
+        "anos passados. Tensão e topologia detalhadas aparecem apenas no caso "
+        "base; nos horizontes futuros, a camada de tensão fica vazia por isso, "
+        "não por erro."
+    )
+    st.success(
+        "🔋 **Camada \"Locais candidatos a BESS\"** (ativa por padrão): sinaliza "
+        "os pontos de conexão na transmissão (≥ 138 kV) mais promissores para "
+        "armazenamento, combinando três critérios — **proximidade de geração "
+        "renovável** (ponderada pela capacidade em MW das usinas solares e "
+        "eólicas da ANEEL quando disponível, senão pela contagem de conexões "
+        "UFV/EOL; fonte de carga barata/curtailada), **demanda local projetada** "
+        "no cenário selecionado (valor "
+        "de descarga) e **capacidade de conexão na transmissão** (com bônus para "
+        "nós eletricamente fracos, < 0,95 pu, onde o BESS dá suporte de tensão). "
+        "O ranking **recalcula ao trocar o horizonte/patamar**; clique em cada "
+        "marcador numerado para ver o detalhamento do score. É uma triagem "
+        "locacional indicativa — não substitui estudos de acesso e de fluxo de "
+        "potência."
+    )
+    try:
+        sites_renovaveis = load_renewable_sites()
+    except Exception:
+        sites_renovaveis = []
+
+    mapa_html = _injetar_usinas_renovaveis(_carregar_mapa_sin(), sites_renovaveis)
+    components.html(mapa_html, height=760, scrolling=True)
+
+    if sites_renovaveis:
+        st.caption(
+            f"🔋 A camada de candidatos a BESS está ponderada pela **capacidade "
+            f"(MW)** de {len(sites_renovaveis):,} usinas solares/eólicas "
+            f"georreferenciadas (ANEEL SIGA). Sem esses dados, a triagem recai "
+            f"para a contagem de barramentos de conexão (UFV/EOL) da base do mapa."
+        )
+    else:
+        st.caption(
+            "ℹ️ Usinas renováveis georreferenciadas da ANEEL indisponíveis no "
+            "momento: a camada de candidatos a BESS usa a contagem de "
+            "barramentos de conexão (UFV/EOL) da base do mapa."
+        )
 
     st.caption(
         "O ranking abaixo é calculado por submercado, não por barramento. "
-        "A base e suas simulações são referenciais e não substituem estudos "
+        "A base e seus cenários são referenciais e não substituem estudos "
         "de acesso, conexão, capacidade disponível ou avaliação locacional."
     )
 
@@ -898,14 +1000,18 @@ def main():
         st.warning("⚠️ Selecione ao menos uma fonte de geração na barra lateral.")
         st.stop()
 
-    # --- Carregamento centralizado de dados ---
+    # --- Carregamento centralizado de dados (em segundo plano) ---
+    dados = obter_dados_em_background(params)
+    if dados is None:
+        # Coleta em andamento (a página se reagenda) ou erro já exibido.
+        return
     (
         registros_geracao,
         registros_coff_eolica,
         registros_coff_solar,
         registros_pld,
         df_perfil_aneel,
-    ) = carregar_dados(params)
+    ) = dados
 
     st.success(
         f"✅ Dados carregados: {len(registros_geracao):,} registros de geração, "

@@ -23,6 +23,7 @@ import time
 import json
 
 from config.settings import Settings
+from data_collectors.http_utils import use_system_certificates
 from models.data_models import TipoFonte
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,11 @@ class ANEELDataCollector:
         self.cache_dir = Path(cache_dir or Settings.CACHE_DIR) / "aneel"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.session = requests.Session()
+        # Usa o armazenamento de certificados do sistema (truststore) no
+        # Windows, igual aos coletores ONS/CCEE. Sem isso, redes corporativas
+        # com inspeção TLS derrubavam o handshake com o portal da ANEEL
+        # (SSLEOFError / "EOF occurred in violation of protocol").
+        use_system_certificates(self.session)
         self.session.headers.update({
             'User-Agent': 'Mozilla/5.0 BESS-Arbitrage-Analyzer/1.0',
             'Accept': 'application/json',
@@ -104,7 +110,10 @@ class ANEELDataCollector:
             return payload.get("result", {})
 
         except requests.exceptions.RequestException as e:
-            logger.error(f"Erro ao consultar package {package_name}: {e}")
+            logger.warning(
+                f"Falha ao consultar o package ANEEL '{package_name}' (não "
+                f"crítico - segue sem este dado): {e}"
+            )
             return {}
 
     def _resolve_resource_id(self, package_name: str,
@@ -234,7 +243,10 @@ class ANEELDataCollector:
                 candidatos = filtrados
 
         if not candidatos:
-            logger.warning(f"Nenhum CSV encontrado para {package_name}")
+            logger.warning(
+                f"Nenhum CSV disponível para o package ANEEL '{package_name}' "
+                f"(não crítico - a análise segue sem este dado)"
+            )
             return pd.DataFrame()
 
         candidatos.sort(
@@ -345,6 +357,9 @@ class ANEELDataCollector:
                          'dscfaseusina'],
             'ceg': ['cod_ceg', 'codceg', 'ceg', 'codigo_ceg'],
             'municipio': ['nom_municipio', 'municipio', 'dscmuninicpios'],
+            'latitude': ['numcoordnempreendimento', 'latitude', 'lat', 'num_coord_n'],
+            'longitude': ['numcoordeempreendimento', 'longitude', 'lng', 'lon',
+                          'long', 'num_coord_e'],
         }
         resultado = pd.DataFrame()
         colunas_origem = {}
@@ -366,6 +381,11 @@ class ANEELDataCollector:
                 unidade_origem = colunas_origem.get(col_mw, '').lower()
                 if unidade_origem.endswith('kw') or resultado[col_mw].median() > 10000:
                     resultado[col_mw] = resultado[col_mw] / 1000.0
+
+        # Converte coordenadas do SIGA (decimal com vírgula, ex.: "-20,12")
+        for col_geo in ['latitude', 'longitude']:
+            if col_geo in resultado.columns:
+                resultado[col_geo] = resultado[col_geo].apply(self._to_float)
 
         # Normaliza fonte
         if 'fonte' in resultado.columns:
@@ -430,6 +450,85 @@ class ANEELDataCollector:
         ).reset_index()
 
         return df_agregado
+
+    # ------------------------------------------------------------------
+    # Usinas renováveis georreferenciadas (solar/eólica) para siting de BESS
+    # ------------------------------------------------------------------
+    def get_renewable_sites(self, force_refresh: bool = False) -> pd.DataFrame:
+        """
+        Retorna usinas solares (UFV) e eólicas (EOL) georreferenciadas do
+        SIGA, com capacidade em MW - usado para ponderar, pela capacidade
+        real instalada/outorgada, a triagem locacional de BESS no mapa.
+
+        Inclui todas as fases (operação, construção e planejadas) com
+        coordenadas válidas, pois a base de rede do mapa é prospectiva
+        (horizontes 2030-2040). A capacidade usada é a fiscalizada quando
+        disponível (usina em operação) e, caso contrário, a outorgada
+        (projeto ainda não fiscalizado).
+
+        Returns:
+            DataFrame com colunas: latitude, longitude, type ('solar'|'wind'),
+            capacity_mw, nome_usina, uf, submercado.
+        """
+        df = self.get_empreendimentos_geracao(
+            apenas_operacao=False, force_refresh=force_refresh
+        )
+        if df.empty or 'fonte' not in df.columns:
+            return pd.DataFrame()
+
+        df = df[df['fonte'].isin([TipoFonte.SOLAR, TipoFonte.EOLICA])].copy()
+        if df.empty:
+            return pd.DataFrame()
+
+        if 'latitude' not in df.columns or 'longitude' not in df.columns:
+            logger.warning(
+                "SIGA sem colunas de coordenadas - usinas renováveis "
+                "georreferenciadas indisponíveis"
+            )
+            return pd.DataFrame()
+
+        # Capacidade: fiscalizada (em operação) ou, se ausente, outorgada
+        fiscalizada = pd.to_numeric(
+            df.get('potencia_fiscalizada_mw'), errors='coerce'
+        ).fillna(0.0)
+        outorgada = pd.to_numeric(
+            df.get('potencia_outorgada_mw'), errors='coerce'
+        ).fillna(0.0)
+        df['capacity_mw'] = fiscalizada.where(fiscalizada > 0, outorgada)
+
+        df['type'] = df['fonte'].map(
+            {TipoFonte.SOLAR: 'solar', TipoFonte.EOLICA: 'wind'}
+        )
+
+        lat = pd.to_numeric(df['latitude'], errors='coerce')
+        lng = pd.to_numeric(df['longitude'], errors='coerce')
+        # Coordenadas dentro do território brasileiro e capacidade positiva
+        valido = (
+            lat.between(-34.0, 6.0)
+            & lng.between(-74.0, -34.0)
+            & (df['capacity_mw'] > 0)
+        )
+        df = df.loc[valido].copy()
+        if df.empty:
+            logger.warning(
+                "Nenhuma usina solar/eólica do SIGA com coordenada válida "
+                "e capacidade positiva"
+            )
+            return pd.DataFrame()
+
+        df['latitude'] = lat[valido]
+        df['longitude'] = lng[valido]
+
+        cols = ['latitude', 'longitude', 'type', 'capacity_mw']
+        extras = [c for c in ('nome_usina', 'uf', 'submercado') if c in df.columns]
+        resultado = df[cols + extras].reset_index(drop=True)
+
+        logger.info(
+            f"SIGA: {len(resultado)} usinas renováveis georreferenciadas "
+            f"({(resultado['type'] == 'solar').sum()} solares, "
+            f"{(resultado['type'] == 'wind').sum()} eólicas)"
+        )
+        return resultado
 
     # ------------------------------------------------------------------
     # BESS / Sistemas de Armazenamento já outorgados
